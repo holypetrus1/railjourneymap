@@ -277,7 +277,7 @@ dialog:not([open]){display:none}dialog[open]{position:fixed;inset:0;margin:auto;
 <span id="help" hidden>Tippe auf eine Fläche</span></div>
 <div id="patterns" role="group" aria-label="Washi-Muster" hidden></div></aside>
 <div id="restoring" role="status" hidden>Altes Bild wird geöffnet …</div></section>
-<dialog id="backup"><h2>Meine Bilder</h2><p id="info"></p><a id="take" class="primary" download="Malzauber.json">Sicherung speichern</a><button id="bring">Sicherung laden</button><input id="file" type="file" hidden><button id="done">Schließen</button><div><small>Version 36</small> <button id="refresh">Update laden</button></div></dialog><dialog id="export"><img id="result" alt="Dein Bild"><p>Zum Sichern Bild gedrückt halten</p><button id="close">Zurück</button> <a class="primary" id="download">PNG laden</a></dialog>
+<dialog id="backup"><h2>Meine Bilder</h2><p id="info"></p><p>Safari und Webapp speichern getrennt. Zum Wechseln hier sichern und die Datei dort laden. Vorhandene Bilder bleiben erhalten.</p><a id="take" class="primary" download="Malzauber.json">Sicherung speichern</a><button id="bring">Sicherung laden</button><input id="file" type="file" hidden><button id="done">Schließen</button><div><small>Version 37</small> <button id="refresh">Update laden</button></div></dialog><dialog id="export"><img id="result" alt="Dein Bild"><p>Zum Sichern Bild gedrückt halten</p><button id="close">Zurück</button> <a class="primary" id="download">PNG laden</a></dialog>
 <dialog id="reset"><p>Das ganze Bild leeren?</p><button id="cancel">Abbrechen</button> <button class="primary" id="yes">Leeren</button></dialog>
 <div id="hint" role="status" hidden></div>
 <script>
@@ -475,6 +475,7 @@ function flush(){
  persist();
 }
 function persist(){
+ if(protectedSave)return;
  const value=JSON.stringify([historyList,cursor]);
  memory.set(id,value);
  try{savePixels(id,value)}catch{}
@@ -579,7 +580,7 @@ function valid(value){
  }
  return [list,pos];
 }
-let previous=null;
+let previous=null,protectedSave=false;
 function busy(value){
  restoring=value;
  $('#restoring').hidden=!value;
@@ -594,7 +595,7 @@ async function openPicture(i){
  if(loading)return;
  flush();const token=++generation;
  try{
-  id=i;
+  id=i;protectedSave=false;
   const wide=i>=18;
   W=wide?1248:708;H=wide?832:960;N=W*H;
   for(const c of [canvas,ink.canvas]){
@@ -610,10 +611,11 @@ async function openPicture(i){
   if(older&&older!=='[[],0]')previous=older;
   controls();
   if(!current)return;
+  protectedSave=true;
   const [list,pos]=valid(current);
-  if(!pos){historyList=list;controls();return}
-  previous=current;controls();
-  const cached=await Promise.race([readPixels(i),new Promise(resolve=>setTimeout(resolve,600))]);
+  if(!pos){protectedSave=false;historyList=list;controls();return}
+  previous=current;controls();busy(true);
+  const cached=await Promise.race([readPixels(i).catch(()=>null),new Promise(resolve=>setTimeout(resolve,600))]);
   if(token!==generation||active||cursor||historyList.length||loading)return;
   if(cached&&cached.value===current&&cached.pixels.length===4*N){
    const image=paint.createImageData(W,H);image.data.set(cached.pixels);
@@ -643,9 +645,11 @@ async function openPicture(i){
     }
    }
    paint.putImageData(image,0,0);
-   historyList=list;cursor=pos;previous=older;controls();
+   historyList=list;cursor=pos;previous=older;protectedSave=false;busy(false);controls();
+  }else{
+   await $('#previous').onclick();
   }
- }catch(e){hint('Malstand konnte nicht geladen werden.');console.error(e)}
+ }catch(e){if(token!==generation)return;busy(false);hint('Malstand konnte nicht geladen werden.');console.error(e)}
 }
 $('#previous').onclick=async()=>{
  if(!previous||loading||cursor||active)return;
@@ -681,9 +685,9 @@ $('#previous').onclick=async()=>{
     t=performance.now();
    }
   }
-  historyList=list;cursor=pos;previous=null;sync();flush();
+  historyList=list;cursor=pos;previous=null;protectedSave=false;sync();flush();
  }catch(e){
-  canvas.width=W;hint('Alter Malstand bleibt gespeichert. Du kannst neu malen.');
+  canvas.width=W;hint('Malstand bleibt geschützt. Zum erneuten Laden „Altes Bild öffnen“ antippen.');
  }finally{if(token===generation){loading=false;busy(false);controls()}}
 };
 function position(e){
@@ -691,6 +695,7 @@ function position(e){
  return [Math.floor((e.clientX-r.left)*W/r.width),Math.floor((e.clientY-r.top)*H/r.height)];
 }
 canvas.onpointerdown=e=>{
+ if(protectedSave){if(!restoring)hint("Malstand geschützt. Bitte erneut öffnen.");return}
  if(loading||active||e.button!==0||!e.isPrimary)return;
  e.preventDefault();
  const points=position(e),region=regionAt(...points);
@@ -717,9 +722,9 @@ window.addEventListener('blur',()=>finish());
 window.addEventListener('pagehide',()=>{finish();flush()});
 $('#undo').onclick=()=>{finish();if(cursor){cursor--;replay();sync()}};
 $('#redo').onclick=()=>{finish();if(cursor<historyList.length){cursor++;replay();sync()}};
-$('#clear').onclick=()=>{finish();showDialog($('#reset'))};
+$('#clear').onclick=()=>{if(protectedSave)return;finish();showDialog($('#reset'))};
 $('#cancel').onclick=()=>$('#reset').close();
-$('#yes').onclick=()=>{paint.clearRect(0,0,W,H);record({tool:5});$('#reset').close()};
+$('#yes').onclick=()=>{if(protectedSave)return;paint.clearRect(0,0,W,H);record({tool:5});$('#reset').close()};
 function showDialog(d){
  if(d.showModal)d.showModal();
  else{d.close=()=>d.removeAttribute('open');d.setAttribute('open','')}
@@ -762,7 +767,7 @@ $('#archive').onclick=()=>{
  if(downloadURL)URL.revokeObjectURL(downloadURL);
  downloadURL=URL.createObjectURL(new Blob([JSON.stringify({malzauber:1,images})],{type:'application/json'}));
  $('#take').href=downloadURL;
- $('#info').textContent=Object.keys(images).length+' gespeicherte Bilder auf diesem Gerät';
+ $('#info').textContent=Object.keys(images).length+(navigator.standalone||matchMedia('(display-mode: standalone)').matches?' Bilder in dieser Webapp':' Bilder in diesem Browser');
  showDialog($('#backup'));
 };
 $('#done').onclick=()=>$('#backup').close();
@@ -783,7 +788,7 @@ $('#file').onchange=async e=>{
    if(existing&&existing!=='[[],0]'){skipped++;continue}
    localStorage.setItem('lotte34-'+i,value);added++;
   }
-  $('#info').textContent=added+' übernommen, '+skipped+' vorhandene behalten. Zum Weitermalen Motiv und „Altes Bild öffnen“ wählen.';
+  $('#info').textContent=added+' übernommen, '+skipped+' vorhandene behalten. Öffne das Motiv zum Weitermalen.';
  }catch{$('#info').textContent='Import nach '+added+' Bildern gestoppt. Datei oder Speicherplatz prüfen.'}
 };
 </script></body></html>
